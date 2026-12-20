@@ -658,6 +658,115 @@ impl DockPanels<Panel> for Panels<'_> {
 mod tests {
     use super::*;
 
+    fn overflow_window(scale: f32) -> egui_kittest::Harness<'static, MaterialCraftApp> {
+        use materialcraft_engine::core::{Graph, Package};
+
+        let mut package = Package::new("Scrolling");
+        for i in 0..40 {
+            package.graphs.push(Graph::new(&format!("Surface{i:02}")));
+        }
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::Session::new(package), crate::UiState::default());
+        app.ui.library_category = "Atomic nodes".into();
+        let mut h = egui_kittest::Harness::builder().with_pixels_per_point(scale).with_size(vec2(1600.0, 960.0)).build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+            app
+        });
+        h.run_steps(6);
+        h
+    }
+
+    // Find the thin resting thumb in the actual panel, independent of its toolbar height and row count.
+    fn idle_thumb(h: &egui_kittest::Harness<'_, MaterialCraftApp>, panel: Panel) -> egui::Rect {
+        fn find(shape: &egui::Shape, body: egui::Rect) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, body)),
+                egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|s| find(&s.shape, body)),
+                egui::Shape::Rect(r) => {
+                    let rect = r.rect;
+                    let edge = body.right() - rect.right();
+                    (body.contains(rect.center())
+                        && (-0.5..=8.0).contains(&edge)
+                        && (rect.width() - 2.0).abs() < 0.1
+                        && rect.height() >= 15.0
+                        && rect.height() < body.height() * 0.65
+                        && r.fill.a() > 0)
+                        .then_some(rect)
+                }
+                _ => None,
+            }
+        }
+        let body = h.state().ui.dock.body_rect(panel).unwrap();
+        h.output().shapes.iter().find_map(|s| find(&s.shape, body)).unwrap_or_else(|| panic!("No resting thumb in {panel:?} {body:?}"))
+    }
+
+    fn drag_in_dock(h: &mut egui_kittest::Harness<'_, MaterialCraftApp>, from: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE };
+        let to = from + vec2(24.0, 42.0);
+        h.event(egui::Event::PointerMoved(from));
+        h.run_steps(2);
+        h.event(button(from, true));
+        h.step();
+        for i in 1..=6 {
+            h.event(egui::Event::PointerMoved(from.lerp(to, i as f32 / 6.0)));
+            h.step();
+        }
+        h.event(button(to, false));
+        h.run_steps(2);
+        h.event(egui::Event::PointerMoved(egui::pos2(800.0, 10.0)));
+        h.run_steps(4);
+    }
+
+    fn scroll_panel(panel: Panel, inset: f32, scale: f32) {
+        let mut h = overflow_window(scale);
+        let before = h.state().ui.dock.body_rect(panel).unwrap();
+        let thumb = idle_thumb(&h, panel);
+        let press = thumb.center() - vec2(inset, 0.0);
+        drag_in_dock(&mut h, press);
+        let after = h.state().ui.dock.body_rect(panel).unwrap();
+        assert!((after.width() - before.width()).abs() < 1.0, "{panel:?} resized from {before:?} to {after:?}, thumb {thumb:?}, press {press:?}");
+        let moved = idle_thumb(&h, panel);
+        assert!(moved.top() > thumb.top() + 5.0, "{panel:?} thumb stayed at {thumb:?} -> {moved:?}, press {press:?}");
+    }
+
+    #[test]
+    fn explorer_visible_thumb_scrolls() {
+        scroll_panel(Panel::Explorer, 0.0, 1.0);
+    }
+
+    #[test]
+    fn library_visible_thumb_scrolls() {
+        scroll_panel(Panel::Library, 0.0, 1.0);
+    }
+
+    #[test]
+    fn explorer_visible_thumb_scrolls_at_125_percent() {
+        scroll_panel(Panel::Explorer, 0.0, 1.25);
+    }
+
+    #[test]
+    fn library_visible_thumb_scrolls_at_125_percent() {
+        scroll_panel(Panel::Library, 0.0, 1.25);
+    }
+
+    #[test]
+    fn explorer_inner_track_scrolls() {
+        scroll_panel(Panel::Explorer, 4.0, 1.0);
+    }
+
+    #[test]
+    fn library_inner_track_scrolls() {
+        scroll_panel(Panel::Library, 4.0, 1.0);
+    }
+
+    #[test]
+    fn left_divider_resizes_the_panel() {
+        let mut h = overflow_window(1.0);
+        let before = h.state().ui.dock.body_rect(Panel::Explorer).unwrap();
+        drag_in_dock(&mut h, egui::pos2(before.right() + 1.0, before.center().y));
+        let after = h.state().ui.dock.body_rect(Panel::Explorer).unwrap();
+        assert!(after.width() > before.width() + 5.0, "{before:?} -> {after:?}");
+    }
+
     #[test]
     fn default_workspace_has_every_panel_and_is_valid() {
         let w = default_workspace();
